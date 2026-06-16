@@ -1,4 +1,4 @@
-# t-nano MoE LM
+# t-nano
 
 A PyTorch sparse Mixture-of-Experts language model configured for:
 
