@@ -1,0 +1,3 @@
+{"messages":[{"role":"system","content":"You are a concise, factual assistant."},{"role":"user","content":"What is photosynthesis?"},{"role":"assistant","content":"Photosynthesis is the process plants, algae, and some bacteria use to convert light energy, carbon dioxide, and water into sugars while releasing oxygen."}]}
+{"messages":[{"role":"user","content":"Write a Python function that returns the square of a number."},{"role":"assistant","content":"```python\ndef square(x):\n    return x * x\n```"}]}
+{"prompt":"Name two benefits of regular exercise.","completion":"Regular exercise can improve cardiovascular health and help regulate mood and energy levels."}
