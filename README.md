@@ -39,7 +39,7 @@ python generate.py --checkpoint checkpoints/moe-20m-active/latest.pt --prompt "T
 
 ## Chat fine-tune
 
-Example chat-completions JSONL is in `data/chat/example.jsonl`.
+Example chat-completions JSONL is in `data/chat/example.jsonl`. The trainer accepts either OpenAI-style `messages` rows or simple `prompt`/`completion` rows; the example file includes both forms.
 
 ```bash
 python chat/train_chat.py \
