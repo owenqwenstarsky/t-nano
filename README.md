@@ -31,6 +31,22 @@ Useful debug run:
 python train.py --tokenizer-samples 1000 --max-steps-per-stage 5 --block-size 512
 ```
 
+## Continue pretraining
+
+Continue from the published `final.pt` checkpoint with the matching Hub tokenizer, using a fresh optimizer schedule. By default this streams `HuggingFaceFW/fineweb-edu` from the latest Common Crawl subset for 5B source tokens:
+
+```bash
+python train.py --continue
+```
+
+You can also continue from another Hugging Face repo/URL or a local checkpoint:
+
+```bash
+python train.py --continue owenqwenllmwine/t-nano-16.6.26
+python train.py --continue https://huggingface.co/owenqwenllmwine/t-nano-16.6.26
+python train.py --continue checkpoints/moe-20m-active/final.pt --continue-tokenizer tokenizer/tokenizer.json
+```
+
 ## Generate
 
 ```bash
