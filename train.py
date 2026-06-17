@@ -17,7 +17,8 @@ import random
 import re
 import time
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import torch
 from torch.optim import AdamW
@@ -69,6 +70,97 @@ def resolve_latest_english_config(dataset_name: str) -> str:
         return (nums, name)
 
     return sorted(candidates, key=key)[-1]
+
+
+def resolve_latest_config(dataset_name: str) -> str:
+    """Resolve the newest real dataset config, preferring Common Crawl dump names."""
+    from datasets import get_dataset_config_names
+
+    configs = get_dataset_config_names(dataset_name)
+    cc_candidates = []
+    for config in configs:
+        match = re.fullmatch(r"CC-MAIN-(\d{4})-(\d+)", config)
+        if match:
+            cc_candidates.append((int(match.group(1)), int(match.group(2)), config))
+    if cc_candidates:
+        return max(cc_candidates)[2]
+
+    candidates = [c for c in configs if c not in {"default"} and not c.startswith("sample-")]
+    if not candidates:
+        candidates = configs
+    if not candidates:
+        raise RuntimeError(f"No configs found for {dataset_name}")
+
+    def key(name: str):
+        nums = [int(x) for x in re.findall(r"\d+", name)]
+        return (nums, name)
+
+    return sorted(candidates, key=key)[-1]
+
+
+def hf_repo_id_from_url_or_id(value: str) -> Tuple[str, Optional[str]]:
+    """Return (repo_id, optional_filename) for an HF repo id or huggingface.co URL."""
+    parsed = urlparse(value)
+    if parsed.scheme in {"http", "https"} and parsed.netloc == "huggingface.co":
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) < 2:
+            raise ValueError(f"Could not parse Hugging Face repo from URL: {value}")
+        repo_id = "/".join(parts[:2])
+        filename = None
+        if len(parts) >= 5 and parts[2] in {"blob", "resolve"}:
+            filename = "/".join(parts[4:])
+        return repo_id, filename
+    return value, None
+
+
+def looks_like_local_path(value: str) -> bool:
+    expanded = Path(value).expanduser()
+    return (
+        expanded.exists()
+        or value.startswith((".", "/", "~"))
+        or value.endswith((".pt", ".pth", ".bin"))
+    )
+
+
+def resolve_continue_assets(args) -> Tuple[Path, Path]:
+    """Resolve checkpoint/tokenizer paths for continued pretraining.
+
+    --continue can point to a local checkpoint, a local directory, a Hugging Face repo id,
+    or a huggingface.co URL. Hugging Face sources download final.pt and tokenizer.json by default.
+    """
+    source = args.continue_from
+    if looks_like_local_path(source):
+        path = Path(source).expanduser()
+        if path.is_dir():
+            ckpt_path = path / args.continue_checkpoint_file
+            default_tok_path = path / args.continue_tokenizer_file
+        else:
+            ckpt_path = path
+            default_tok_path = path.with_name(args.continue_tokenizer_file)
+        tok_path = Path(args.continue_tokenizer).expanduser() if args.continue_tokenizer else default_tok_path
+        if not tok_path.exists() and not args.continue_tokenizer:
+            tok_path = Path(args.tokenizer_path).expanduser()
+        if not ckpt_path.exists():
+            raise FileNotFoundError(f"continue checkpoint not found: {ckpt_path}")
+        if not tok_path.exists():
+            raise FileNotFoundError(
+                f"continue tokenizer not found: {tok_path} (pass --continue-tokenizer or --tokenizer-path)"
+            )
+        return ckpt_path, tok_path
+
+    from huggingface_hub import hf_hub_download
+
+    repo_id, url_filename = hf_repo_id_from_url_or_id(source)
+    checkpoint_file = url_filename or args.continue_checkpoint_file
+    ckpt_path = Path(hf_hub_download(repo_id=repo_id, filename=checkpoint_file, revision=args.continue_revision))
+    if args.continue_tokenizer and looks_like_local_path(args.continue_tokenizer):
+        tok_path = Path(args.continue_tokenizer).expanduser()
+        if not tok_path.exists():
+            raise FileNotFoundError(f"continue tokenizer not found: {tok_path}")
+    else:
+        tokenizer_file = args.continue_tokenizer or args.continue_tokenizer_file
+        tok_path = Path(hf_hub_download(repo_id=repo_id, filename=tokenizer_file, revision=args.continue_revision))
+    return ckpt_path, tok_path
 
 
 def load_streaming_dataset(dataset_name: str, config_name: Optional[str], split: str = "train"):
@@ -293,7 +385,19 @@ def parse_args():
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--log-every", type=int, default=10)
     p.add_argument("--save-every", type=int, default=1000)
-    p.add_argument("--resume", default=None)
+    p.add_argument("--resume", default=None, help="resume an interrupted local run, including optimizer state")
+    p.add_argument(
+        "--continue",
+        dest="continue_from",
+        nargs="?",
+        const="owenqwenllmwine/t-nano-16.6.26",
+        default=None,
+        help="continue pretraining from a checkpoint with a fresh optimizer; value may be a local path/dir, HF repo id, or huggingface.co URL",
+    )
+    p.add_argument("--continue-checkpoint-file", default="final.pt", help="checkpoint file to download/use when --continue points at a repo/dir")
+    p.add_argument("--continue-tokenizer-file", default="tokenizer.json", help="tokenizer file to download/use when --continue points at a repo/dir")
+    p.add_argument("--continue-tokenizer", default=None, help="explicit tokenizer path or HF filename for --continue")
+    p.add_argument("--continue-revision", default=None, help="optional Hugging Face revision for --continue downloads")
 
     p.add_argument("--fineweb-dataset", default="HuggingFaceFW/fineweb")
     p.add_argument("--fineweb-config", default="sample-10BT")
@@ -307,6 +411,12 @@ def parse_args():
     p.add_argument("--wiki-text-field", default="text")
     p.add_argument("--wiki-tokens", type=int, default=500_000_000)
 
+    p.add_argument("--continue-dataset", default="HuggingFaceFW/fineweb-edu")
+    p.add_argument("--continue-config", default="latest", help="use latest to auto-pick the newest dataset config")
+    p.add_argument("--continue-split", default="train")
+    p.add_argument("--continue-text-field", default="text")
+    p.add_argument("--continue-tokens", type=int, default=5_000_000_000)
+
     return p.parse_args()
 
 
@@ -319,13 +429,28 @@ def main() -> None:
     if args.seq_len > args.block_size:
         raise ValueError("--seq-len cannot exceed --block-size")
 
-    args.wiki_config_resolved = resolve_latest_english_config(args.wiki_dataset) if args.wiki_config == "latest_en" else args.wiki_config
-    print(f"Wikipedia config: {args.wiki_config_resolved}")
+    if args.resume and args.continue_from:
+        raise ValueError("Use either --resume (optimizer state) or --continue (fresh optimizer), not both")
+    if args.continue_from and args.train_tokenizer:
+        raise ValueError("--continue reuses the checkpoint tokenizer; do not pass --train-tokenizer")
 
-    tok_path = Path(args.tokenizer_path)
-    if args.train_tokenizer or not tok_path.exists():
-        print(f"Training {args.vocab_size} vocab tokenizer -> {tok_path}")
-        tok_path = train_byte_bpe_tokenizer(tokenizer_training_texts(args), tok_path.parent, args.vocab_size)
+    args.wiki_config_resolved = args.wiki_config
+    if not args.continue_from or args.train_tokenizer:
+        args.wiki_config_resolved = resolve_latest_english_config(args.wiki_dataset) if args.wiki_config == "latest_en" else args.wiki_config
+        print(f"Wikipedia config: {args.wiki_config_resolved}")
+
+    if args.continue_from:
+        args.continue_config_resolved = resolve_latest_config(args.continue_dataset) if args.continue_config == "latest" else args.continue_config
+        print(f"Continue dataset config: {args.continue_config_resolved}")
+        ckpt_path, tok_path = resolve_continue_assets(args)
+        print(f"Continuing from checkpoint: {ckpt_path}")
+    else:
+        args.continue_config_resolved = args.continue_config
+        tok_path = Path(args.tokenizer_path)
+        if args.train_tokenizer or not tok_path.exists():
+            print(f"Training {args.vocab_size} vocab tokenizer -> {tok_path}")
+            tok_path = train_byte_bpe_tokenizer(tokenizer_training_texts(args), tok_path.parent, args.vocab_size)
+
     tokenizer = load_tokenizer(tok_path)
     vocab_size = tokenizer.get_vocab_size()
     print(f"Loaded tokenizer: {tok_path} (vocab={vocab_size})")
@@ -334,10 +459,18 @@ def main() -> None:
     if args.resume:
         ckpt, model = load_checkpoint(args.resume, device)
         global_step = int(ckpt.get("step", 0))
+    elif args.continue_from:
+        ckpt, model = load_checkpoint(str(ckpt_path), device)
+        global_step = 0
     else:
         config = MoELMConfig(vocab_size=vocab_size, block_size=args.block_size)
         model = MoELanguageModel(config).to(device)
         global_step = 0
+
+    if model.config.vocab_size != vocab_size:
+        raise ValueError(f"Tokenizer vocab ({vocab_size}) does not match model vocab ({model.config.vocab_size})")
+    if args.seq_len > model.config.block_size:
+        raise ValueError(f"--seq-len ({args.seq_len}) cannot exceed checkpoint block_size ({model.config.block_size})")
 
     report = parameter_report(model)
     print(json.dumps(report, indent=2))
@@ -349,22 +482,33 @@ def main() -> None:
         optimizer.load_state_dict(ckpt["optimizer"])
     scaler = torch.amp.GradScaler("cuda", enabled=(args.dtype == "fp16" and device.type == "cuda"))
 
-    stages = [
-        (
-            "fineweb",
-            lambda: load_streaming_dataset(args.fineweb_dataset, args.fineweb_config, args.fineweb_split),
-            args.fineweb_text_field,
-            args.fineweb_tokens,
-            None,
-        ),
-        (
-            "wikipedia-monthly-latest-en",
-            lambda: load_streaming_dataset(args.wiki_dataset, args.wiki_config_resolved, args.wiki_split),
-            args.wiki_text_field,
-            args.wiki_tokens,
-            None,
-        ),
-    ]
+    if args.continue_from:
+        stages = [
+            (
+                f"continued-{args.continue_dataset}-{args.continue_config_resolved}",
+                lambda: load_streaming_dataset(args.continue_dataset, args.continue_config_resolved, args.continue_split),
+                args.continue_text_field,
+                args.continue_tokens,
+                None,
+            )
+        ]
+    else:
+        stages = [
+            (
+                "fineweb",
+                lambda: load_streaming_dataset(args.fineweb_dataset, args.fineweb_config, args.fineweb_split),
+                args.fineweb_text_field,
+                args.fineweb_tokens,
+                None,
+            ),
+            (
+                "wikipedia-monthly-latest-en",
+                lambda: load_streaming_dataset(args.wiki_dataset, args.wiki_config_resolved, args.wiki_split),
+                args.wiki_text_field,
+                args.wiki_tokens,
+                None,
+            ),
+        ]
 
     started = time.time()
     for name, ds_factory, field, max_tokens, max_examples in stages:

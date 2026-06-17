@@ -2,3 +2,4 @@ torch>=2.1
 datasets>=2.18
 tokenizers>=0.15
 tqdm>=4.66
+huggingface_hub>=0.20
