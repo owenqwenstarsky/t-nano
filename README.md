@@ -22,13 +22,13 @@ python train.py
 
 The default curriculum streams:
 
-1. `HuggingFaceFW/fineweb` (`sample-10BT`) for 500M tokens
-2. `omarkamali/wikipedia-monthly` latest English subset for 500M tokens
+1. `HuggingFaceFW/fineweb-edu` (`sample-10BT`) for 5B tokens
+2. The full `omarkamali/wikipedia-monthly` latest English subset
 
 Useful debug run:
 
 ```bash
-python train.py --tokenizer-samples 1000 --max-steps-per-stage 5 --block-size 512
+python train.py --tokenizer-samples 1000 --max-steps-per-stage 5
 ```
 
 ## Generate

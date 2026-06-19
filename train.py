@@ -2,8 +2,8 @@
 """Pretrain the 1k-context, 8k-tokenizer sparse MoE LM.
 
 Default curriculum:
-1. 500M tokens from HuggingFaceFW/fineweb
-2. 500M tokens from omarkamali/wikipedia-monthly, latest English config
+1. 5B tokens from HuggingFaceFW/fineweb-edu
+2. The full omarkamali/wikipedia-monthly latest English config
 
 The script uses Hugging Face streaming datasets, so it does not download full corpora.
 """
@@ -295,17 +295,17 @@ def parse_args():
     p.add_argument("--save-every", type=int, default=1000)
     p.add_argument("--resume", default=None)
 
-    p.add_argument("--fineweb-dataset", default="HuggingFaceFW/fineweb")
+    p.add_argument("--fineweb-dataset", default="HuggingFaceFW/fineweb-edu")
     p.add_argument("--fineweb-config", default="sample-10BT")
     p.add_argument("--fineweb-split", default="train")
     p.add_argument("--fineweb-text-field", default="text")
-    p.add_argument("--fineweb-tokens", type=int, default=500_000_000)
+    p.add_argument("--fineweb-tokens", type=int, default=5_000_000_000)
 
     p.add_argument("--wiki-dataset", default="omarkamali/wikipedia-monthly")
     p.add_argument("--wiki-config", default="latest_en", help="use latest_en to auto-pick latest English subset")
     p.add_argument("--wiki-split", default="train")
     p.add_argument("--wiki-text-field", default="text")
-    p.add_argument("--wiki-tokens", type=int, default=500_000_000)
+    p.add_argument("--wiki-tokens", type=int, default=0, help="Wikipedia token cap; 0 means use the whole split")
 
     return p.parse_args()
 
@@ -318,6 +318,7 @@ def main() -> None:
     args.seq_len = args.seq_len or args.block_size
     if args.seq_len > args.block_size:
         raise ValueError("--seq-len cannot exceed --block-size")
+    args.wiki_tokens = args.wiki_tokens or None
 
     args.wiki_config_resolved = resolve_latest_english_config(args.wiki_dataset) if args.wiki_config == "latest_en" else args.wiki_config
     print(f"Wikipedia config: {args.wiki_config_resolved}")
@@ -351,7 +352,7 @@ def main() -> None:
 
     stages = [
         (
-            "fineweb",
+            "fineweb-edu",
             lambda: load_streaming_dataset(args.fineweb_dataset, args.fineweb_config, args.fineweb_split),
             args.fineweb_text_field,
             args.fineweb_tokens,
